@@ -9,14 +9,20 @@ export async function createClient() {
     {
       cookies: {
         getAll() { return cookieStore.getAll(); },
-        setAll(items) {
-          try {
-            items.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
-          } catch {
-            // Server Components cannot always write cookies; middleware refreshes sessions.
-          }
-        }
-      }
-    }
-  );
-}
+        setAll(
+  items: {
+    name: string;
+    value: string;
+    options: NonNullable<
+      Parameters<typeof cookieStore.set>[2]
+    >;
+  }[]
+) {
+  try {
+    items.forEach(({ name, value, options }) => {
+      cookieStore.set(name, value, options);
+    });
+  } catch {
+    // Cookie updates are ignored when called from a Server Component.
+  }
+},
