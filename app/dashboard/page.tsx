@@ -25,8 +25,19 @@ export default async function Dashboard() {
     0
   );
 
-  const limit = profile?.daily_limit ?? 100;
   const isAdmin = profile?.role === "admin";
+
+  const currentTier = isAdmin
+    ? "Admin"
+    : profile?.tier || "Free";
+
+  const dailyRequests = isAdmin
+    ? "Unlimited"
+    : `${used} / ${profile?.daily_limit ?? 100}`;
+
+  const extraLimit = isAdmin
+    ? "Unlimited"
+    : String(profile?.extra_limit || 0);
 
   return (
     <main className="shell" style={{ padding: "32px 0" }}>
@@ -44,7 +55,14 @@ export default async function Dashboard() {
           ✦ Chalxz<span style={{ color: "#a78bfa" }}>API</span>
         </Link>
 
-        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+        <div
+          style={{
+            display: "flex",
+            gap: 10,
+            alignItems: "center",
+            flexWrap: "wrap",
+          }}
+        >
           {isAdmin && (
             <Link className="button" href="/admin">
               ✦ Admin Panel
@@ -52,37 +70,50 @@ export default async function Dashboard() {
           )}
 
           <form action="/auth/signout" method="post">
-            <button className="button secondary">Keluar</button>
+            <button className="button secondary">
+              Keluar
+            </button>
           </form>
         </div>
       </nav>
 
       <span className="tag">
-        {isAdmin ? "Administrator dashboard" : "User dashboard"}
+        {isAdmin
+          ? "Administrator dashboard"
+          : "User dashboard"}
       </span>
 
       <h1 style={{ fontSize: 38 }}>
         Halo, {profile?.username || session.user.email}
       </h1>
 
-      <p className="muted">Ringkasan penggunaan API kamu.</p>
+      <p className="muted">
+        Ringkasan penggunaan API kamu.
+      </p>
 
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))",
+          gridTemplateColumns:
+            "repeat(auto-fit,minmax(190px,1fr))",
           gap: 15,
           marginTop: 26,
         }}
       >
         {[
-          ["Current tier", profile?.tier || "free"],
-          ["Daily requests", `${used} / ${limit}`],
-          ["Extra limit", String(profile?.extra_limit || 0)],
+          ["Current tier", currentTier],
+          ["Daily requests", dailyRequests],
+          ["Extra limit", extraLimit],
         ].map(([label, value]) => (
           <div className="card" key={label}>
             <p className="muted">{label}</p>
-            <h2 style={{ fontSize: 28, textTransform: "capitalize" }}>
+
+            <h2
+              style={{
+                fontSize: 28,
+                textTransform: "capitalize",
+              }}
+            >
               {value}
             </h2>
           </div>
@@ -90,29 +121,45 @@ export default async function Dashboard() {
       </div>
 
       {isAdmin && (
-        <div className="panel" style={{ padding: 22, marginTop: 20 }}>
+        <div
+          className="panel"
+          style={{ padding: 22, marginTop: 20 }}
+        >
           <span className="tag">ADMINISTRATOR</span>
+
           <h2>Admin Dashboard</h2>
+
           <p className="muted">
-            Kelola pengguna, API, paket berlangganan, limit,
-            pembayaran, dan pengaturan Chalxz REST API.
+            Kelola pengguna, API, paket berlangganan,
+            limit, pembayaran, dan pengaturan
+            Chalxz REST API.
           </p>
+
           <Link className="button" href="/admin">
             Buka Admin Dashboard →
           </Link>
         </div>
       )}
 
-      <div className="panel" style={{ padding: 22, marginTop: 20 }}>
+      <div
+        className="panel"
+        style={{ padding: 22, marginTop: 20 }}
+      >
         <h2>API Key</h2>
+
         <p className="muted">
-          API Key ditampilkan setelah dibuat melalui endpoint aman.
-          Jangan bagikan key kamu.
+          API Key ditampilkan setelah dibuat melalui
+          endpoint aman. Jangan bagikan key kamu.
         </p>
-        <p className="muted" style={{ fontSize: 13 }}>
-          Pengelolaan key dan billing akan tersedia setelah konfigurasi
-          database dan admin selesai.
+
+        <p
+          className="muted"
+          style={{ fontSize: 13 }}
+        >
+          Pengelolaan key dan billing akan tersedia
+          setelah konfigurasi database dan admin selesai.
         </p>
+
         <Link className="button" href="/pricing">
           Upgrade tier
         </Link>
