@@ -4,6 +4,9 @@ import { getCurrentUser } from "@/lib/auth/current-user";
 
 export const runtime = "nodejs";
 
+const MAX_CODE_SIZE = 500 * 1024;
+const VALID_TIERS = ["free", "premium", "pro"] as const;
+
 function getGitHubConfig() {
   const token = process.env.GITHUB_TOKEN;
   const owner = process.env.GITHUB_OWNER;
@@ -15,7 +18,26 @@ function getGitHubConfig() {
     throw new Error("Konfigurasi GitHub belum lengkap.");
   }
 
-  return { token, owner, repo, branch, apiPath };
+  const normalizedPath = apiPath
+    .split("/")
+    .filter(Boolean);
+
+  if (
+    normalizedPath.length === 0 ||
+    normalizedPath.some(
+      (part) => part === "." || part === ".."
+    )
+  ) {
+    throw new Error("Konfigurasi GITHUB_API_PATH tidak valid.");
+  }
+
+  return {
+    token,
+    owner,
+    repo,
+    branch,
+    apiPath: normalizedPath.join("/"),
+  };
 }
 
 function githubHeaders(token: string) {
@@ -31,6 +53,14 @@ function encodeGitHubPath(path: string) {
   return path.split("/").map(encodeURIComponent).join("/");
 }
 
+function isValidInteger(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0
+  );
+}
+
 export async function POST(request: Request) {
   try {
     const session = await getCurrentUser();
@@ -42,11 +72,21 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: profile } = await session.supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", session.user.id)
-      .maybeSingle();
+    const { data: profile, error: profileError } =
+      await session.supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", session.user.id)
+        .maybeSingle();
+
+    if (profileError) {
+      console.error("Profile lookup error:", profileError.message);
+
+      return NextResponse.json(
+        { error: "Gagal memeriksa hak akses." },
+        { status: 500 }
+      );
+    }
 
     if (profile?.role !== "admin") {
       return NextResponse.json(
@@ -60,13 +100,19 @@ export async function POST(request: Request) {
     const name = String(body.name || "").trim();
     const slug = String(body.slug || "").trim().toLowerCase();
     const description = String(body.description || "").trim();
-    const code = String(body.code || "");
-    const requiredTier = String(body.required_tier || "free");
+    const code = typeof body.code === "string" ? body.code : "";
+
+    const requiredTier =
+      typeof body.required_tier === "string"
+        ? body.required_tier
+        : "free";
+
     const dailyLimit =
       body.daily_limit === "" || body.daily_limit == null
         ? null
         : Number(body.daily_limit);
-    const cooldownSeconds = Number(body.cooldown_seconds || 0);
+
+    const cooldownSeconds = Number(body.cooldown_seconds ?? 0);
 
     if (!name || !slug || !code.trim()) {
       return NextResponse.json(
@@ -75,14 +121,28 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!/^[a-z0-9-]+$/.test(slug)) {
+    if (name.length > 120 || slug.length > 100) {
       return NextResponse.json(
-        { error: "Slug hanya boleh berisi huruf kecil, angka, dan tanda hubung." },
+        { error: "Nama atau slug terlalu panjang." },
         { status: 400 }
       );
     }
 
-    if (!["free", "premium", "pro"].includes(requiredTier)) {
+    if (!/^[a-z0-9-]+$/.test(slug)) {
+      return NextResponse.json(
+        {
+          error:
+            "Slug hanya boleh berisi huruf kecil, angka, dan tanda hubung.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (
+      !VALID_TIERS.includes(
+        requiredTier as (typeof VALID_TIERS)[number]
+      )
+    ) {
       return NextResponse.json(
         { error: "Tier API tidak valid." },
         { status: 400 }
@@ -91,7 +151,7 @@ export async function POST(request: Request) {
 
     if (
       dailyLimit !== null &&
-      (!Number.isInteger(dailyLimit) || dailyLimit < 0)
+      (!Number.isSafeInteger(dailyLimit) || dailyLimit < 0)
     ) {
       return NextResponse.json(
         { error: "Daily limit harus berupa angka bulat minimal 0." },
@@ -99,14 +159,19 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!Number.isInteger(cooldownSeconds) || cooldownSeconds < 0) {
+    if (
+      !Number.isSafeInteger(cooldownSeconds) ||
+      cooldownSeconds < 0
+    ) {
       return NextResponse.json(
         { error: "Cooldown tidak valid." },
         { status: 400 }
       );
     }
 
-    if (code.length > 500_000) {
+    const codeSize = Buffer.byteLength(code, "utf8");
+
+    if (codeSize > MAX_CODE_SIZE) {
       return NextResponse.json(
         { error: "Ukuran kode maksimal 500 KB." },
         { status: 400 }
@@ -114,6 +179,7 @@ export async function POST(request: Request) {
     }
 
     const config = getGitHubConfig();
+
     const githubPath = `${config.apiPath}/${slug}.js`;
     const encodedPath = encodeGitHubPath(githubPath);
 
@@ -121,11 +187,31 @@ export async function POST(request: Request) {
       `https://api.github.com/repos/${encodeURIComponent(config.owner)}` +
       `/${encodeURIComponent(config.repo)}/contents/${encodedPath}`;
 
-    // Cek apakah file sudah ada agar bisa diperbarui.
+    const headers = githubHeaders(config.token);
+
+    // Periksa metadata terlebih dahulu agar kegagalan database
+    // tidak menyebabkan file GitHub berubah tanpa metadata.
+    const { data: existingApi, error: lookupError } =
+      await session.supabase
+        .from("api_endpoints")
+        .select("id")
+        .eq("slug", slug)
+        .maybeSingle();
+
+    if (lookupError) {
+      console.error("Supabase lookup error:", lookupError.message);
+
+      return NextResponse.json(
+        { error: "Gagal memeriksa metadata API di Supabase." },
+        { status: 500 }
+      );
+    }
+
+    // Periksa apakah file GitHub sudah ada.
     const existingResponse = await fetch(
       `${githubUrl}?ref=${encodeURIComponent(config.branch)}`,
       {
-        headers: githubHeaders(config.token),
+        headers,
         cache: "no-store",
       }
     );
@@ -136,8 +222,10 @@ export async function POST(request: Request) {
       const existingFile = await existingResponse.json();
       sha = existingFile.sha;
     } else if (existingResponse.status !== 404) {
-      const detail = await existingResponse.text();
-      console.error("GitHub read error:", detail);
+      console.error(
+        "GitHub read error:",
+        await existingResponse.text()
+      );
 
       return NextResponse.json(
         { error: "Gagal membaca file dari GitHub." },
@@ -156,18 +244,22 @@ export async function POST(request: Request) {
       branch: config.branch,
     };
 
-    if (sha) githubPayload.sha = sha;
+    if (sha) {
+      githubPayload.sha = sha;
+    }
 
     const saveResponse = await fetch(githubUrl, {
       method: "PUT",
-      headers: githubHeaders(config.token),
+      headers,
       body: JSON.stringify(githubPayload),
       cache: "no-store",
     });
 
     if (!saveResponse.ok) {
-      const detail = await saveResponse.text();
-      console.error("GitHub save error:", detail);
+      console.error(
+        "GitHub save error:",
+        await saveResponse.text()
+      );
 
       return NextResponse.json(
         { error: "Gagal menyimpan kode ke GitHub." },
@@ -187,27 +279,6 @@ export async function POST(request: Request) {
       cooldown_seconds: cooldownSeconds,
     };
 
-    // Cari berdasarkan slug agar tidak membutuhkan asumsi primary key.
-    const { data: existingApi, error: lookupError } =
-      await session.supabase
-        .from("api_endpoints")
-        .select("id")
-        .eq("slug", slug)
-        .maybeSingle();
-
-    if (lookupError) {
-      console.error("Supabase lookup error:", lookupError.message);
-
-      return NextResponse.json(
-        {
-          error:
-            "Kode berhasil disimpan ke GitHub, tetapi metadata gagal diperiksa di Supabase.",
-          github_saved: true,
-        },
-        { status: 500 }
-      );
-    }
-
     let databaseResult;
 
     if (existingApi) {
@@ -225,13 +296,17 @@ export async function POST(request: Request) {
     }
 
     if (databaseResult.error) {
-      console.error("Supabase save error:", databaseResult.error.message);
+      console.error(
+        "Supabase save error:",
+        databaseResult.error.message
+      );
 
       return NextResponse.json(
         {
           error:
             "Kode berhasil disimpan ke GitHub, tetapi metadata gagal disimpan ke Supabase.",
           github_saved: true,
+          github_path: githubPath,
         },
         { status: 500 }
       );
