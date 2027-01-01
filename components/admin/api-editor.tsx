@@ -2,129 +2,82 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 
-type Props = {
-  initialCode?: string;
-};
+type Tier = "free" | "premium" | "pro";
 
 function detectJson(code: string) {
   const patterns = [
-    /\.json\s*\(/g,
-    /JSON\.stringify\s*\(/g,
+    /(?:NextResponse|Response)\.json\s*\(\s*(\{[\s\S]*?\})\s*\)/,
+    /\b(?:res|response)\.json\s*\(\s*(\{[\s\S]*?\})\s*\)/,
+    /\bJSON\.stringify\s*\(\s*(\{[\s\S]*?\})\s*\)/,
   ];
 
   for (const pattern of patterns) {
-    const match = pattern.exec(code);
-    if (!match) continue;
+    const match = code.match(pattern);
 
-    const open = code.indexOf("(", match.index);
-    const start = code.indexOf("{", open + 1);
+    if (!match?.[1]) continue;
 
-    if (start === -1) continue;
+    const expression = match[1];
 
-    let depth = 0;
-    let quote = "";
-    let escaped = false;
-
-    for (let i = start; i < code.length; i++) {
-      const char = code[i];
-
-      if (quote) {
-        if (escaped) {
-          escaped = false;
-          continue;
-        }
-
-        if (char === "\\") {
-          escaped = true;
-          continue;
-        }
-
-        if (char === quote) quote = "";
-        continue;
-      }
-
-      if (char === '"' || char === "'" || char === "`") {
-        quote = char;
-        continue;
-      }
-
-      if (char === "{") depth++;
-
-      if (char === "}") {
-        depth--;
-
-        if (depth === 0) {
-          const candidate = code.slice(start, i + 1);
-
-          try {
-            return {
-              detected: true,
-              valid: true,
-              data: JSON.parse(candidate),
-            };
-          } catch {
-            return {
-              detected: true,
-              valid: false,
-              data: null,
-            };
-          }
-        }
-      }
+    try {
+      return {
+        detected: true,
+        preview: JSON.stringify(JSON.parse(expression), null, 2),
+        message: "JSON statis berhasil dideteksi.",
+      };
+    } catch {
+      return {
+        detected: true,
+        preview: null,
+        message:
+          "Pola response JSON ditemukan, tetapi ekspresinya menggunakan sintaks JavaScript atau nilai dinamis sehingga belum bisa dipreview otomatis.",
+      };
     }
   }
 
   return {
     detected: false,
-    valid: false,
-    data: null,
+    preview: null,
+    message: "Belum ditemukan pola response JSON yang dikenali.",
   };
 }
 
-export default function ApiEditor({ initialCode = "" }: Props) {
-  const router = useRouter();
-
+export default function ApiEditor() {
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
-  const [tier, setTier] = useState("free");
+  const [tier, setTier] = useState<Tier>("free");
   const [dailyLimit, setDailyLimit] = useState("100");
   const [cooldown, setCooldown] = useState("0");
-  const [code, setCode] = useState(initialCode);
-
-  const [loading, setLoading] = useState(false);
+  const [code, setCode] = useState(
+    `export default async function handler(req, res) {
+  return res.status(200).json({
+    success: true,
+    creator: "Chalxz",
+    message: "API berhasil dijalankan"
+  });
+}`
+  );
+  const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+  const [isError, setIsError] = useState(false);
 
   const detection = useMemo(() => detectJson(code), [code]);
 
   function updateName(value: string) {
     setName(value);
 
-    setSlug(
-      value
-        .toLowerCase()
-        .trim()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "")
-    );
+    if (!slug || slug === slugify(name)) {
+      setSlug(slugify(value));
+    }
   }
 
-  async function saveApi() {
+  async function saveApi(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
     setMessage("");
-
-    if (!name.trim() || !slug.trim() || !code.trim()) {
-      setMessage("Nama, slug, dan kode JavaScript wajib diisi.");
-      return;
-    }
-
-    if (!/^[a-z0-9-]+$/.test(slug)) {
-      setMessage("Slug hanya boleh menggunakan huruf kecil, angka, dan tanda minus.");
-      return;
-    }
-
-    setLoading(true);
+    setIsError(false);
 
     try {
       const response = await fetch("/api/admin/apis", {
@@ -137,8 +90,8 @@ export default function ApiEditor({ initialCode = "" }: Props) {
           slug,
           description,
           required_tier: tier,
-          daily_limit: dailyLimit === "" ? null : Number(dailyLimit),
-          cooldown_seconds: Number(cooldown || 0),
+          daily_limit: dailyLimit,
+          cooldown_seconds: cooldown,
           code,
         }),
       });
@@ -149,127 +102,138 @@ export default function ApiEditor({ initialCode = "" }: Props) {
         throw new Error(result.error || "Gagal menyimpan API.");
       }
 
-      setMessage("API berhasil disimpan ke GitHub dan Supabase.");
-      router.push("/admin/apis");
-      router.refresh();
+      setMessage(
+        `${result.message} GitHub: ${result.github_path}`
+      );
     } catch (error) {
+      setIsError(true);
       setMessage(
         error instanceof Error
           ? error.message
           : "Terjadi kesalahan."
       );
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   }
 
   return (
-    <div style={{ display: "grid", gap: 20 }}>
-      <div className="panel" style={{ padding: 22 }}>
-        <h2>Informasi API</h2>
+    <form onSubmit={saveApi}>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))",
+          gap: 16,
+          marginTop: 24,
+        }}
+      >
+        <label>
+          <span className="muted">Nama API</span>
+          <input
+            className="input"
+            value={name}
+            onChange={(event) => updateName(event.target.value)}
+            placeholder="Contoh: TikTok Downloader"
+            required
+            style={{ width: "100%", marginTop: 7 }}
+          />
+        </label>
 
-        <div style={{ display: "grid", gap: 14, marginTop: 18 }}>
-          <label>
-            <span className="muted">Nama API</span>
-            <input
-              className="input"
-              value={name}
-              onChange={(e) => updateName(e.target.value)}
-              placeholder="Contoh: TikTok Downloader"
-              style={{ width: "100%", marginTop: 7 }}
-            />
-          </label>
-
-          <label>
-            <span className="muted">Slug / Endpoint</span>
-            <input
-              className="input"
-              value={slug}
-              onChange={(e) => setSlug(e.target.value)}
-              placeholder="tiktok-downloader"
-              style={{ width: "100%", marginTop: 7 }}
-            />
-            <p className="muted" style={{ fontSize: 12 }}>
-              Endpoint: /api/{slug || "nama-api"}
-            </p>
-          </label>
-
-          <label>
-            <span className="muted">Deskripsi</span>
-            <textarea
-              className="input"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Deskripsi API..."
-              rows={3}
-              style={{ width: "100%", marginTop: 7 }}
-            />
-          </label>
-
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))",
-              gap: 12,
-            }}
-          >
-            <label>
-              <span className="muted">Required tier</span>
-              <select
-                className="input"
-                value={tier}
-                onChange={(e) => setTier(e.target.value)}
-                style={{ width: "100%", marginTop: 7 }}
-              >
-                <option value="free">Free</option>
-                <option value="premium">Premium</option>
-                <option value="pro">Pro</option>
-              </select>
-            </label>
-
-            <label>
-              <span className="muted">Daily limit</span>
-              <input
-                className="input"
-                type="number"
-                min="0"
-                value={dailyLimit}
-                onChange={(e) => setDailyLimit(e.target.value)}
-                style={{ width: "100%", marginTop: 7 }}
-              />
-              <p className="muted" style={{ fontSize: 11 }}>
-                Kosongkan jika tidak dibatasi.
-              </p>
-            </label>
-
-            <label>
-              <span className="muted">Cooldown (detik)</span>
-              <input
-                className="input"
-                type="number"
-                min="0"
-                value={cooldown}
-                onChange={(e) => setCooldown(e.target.value)}
-                style={{ width: "100%", marginTop: 7 }}
-              />
-            </label>
-          </div>
-        </div>
+        <label>
+          <span className="muted">Slug / Endpoint</span>
+          <input
+            className="input"
+            value={slug}
+            onChange={(event) =>
+              setSlug(event.target.value.toLowerCase())
+            }
+            placeholder="tiktok-downloader"
+            pattern="[a-z0-9-]+"
+            required
+            style={{ width: "100%", marginTop: 7 }}
+          />
+        </label>
       </div>
 
-      <div className="panel" style={{ padding: 22 }}>
+      <label style={{ display: "block", marginTop: 16 }}>
+        <span className="muted">Deskripsi</span>
+        <textarea
+          className="input"
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+          placeholder="Jelaskan fungsi API..."
+          rows={3}
+          style={{
+            width: "100%",
+            marginTop: 7,
+            resize: "vertical",
+          }}
+        />
+      </label>
+
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))",
+          gap: 16,
+          marginTop: 16,
+        }}
+      >
+        <label>
+          <span className="muted">Required tier</span>
+          <select
+            className="input"
+            value={tier}
+            onChange={(event) => setTier(event.target.value as Tier)}
+            style={{ width: "100%", marginTop: 7 }}
+          >
+            <option value="free">Free</option>
+            <option value="premium">Premium</option>
+            <option value="pro">Pro</option>
+          </select>
+        </label>
+
+        <label>
+          <span className="muted">Daily limit (0 = unlimited)</span>
+          <input
+            className="input"
+            type="number"
+            min="0"
+            step="1"
+            value={dailyLimit}
+            onChange={(event) => setDailyLimit(event.target.value)}
+            style={{ width: "100%", marginTop: 7 }}
+          />
+        </label>
+
+        <label>
+          <span className="muted">Cooldown (detik)</span>
+          <input
+            className="input"
+            type="number"
+            min="0"
+            step="1"
+            value={cooldown}
+            onChange={(event) => setCooldown(event.target.value)}
+            style={{ width: "100%", marginTop: 7 }}
+          />
+        </label>
+      </div>
+
+      <div style={{ marginTop: 28 }}>
         <div
           style={{
             display: "flex",
             justifyContent: "space-between",
+            alignItems: "center",
             gap: 12,
             flexWrap: "wrap",
           }}
         >
           <div>
-            <h2>JavaScript Code Editor</h2>
+            <h2>JavaScript Editor</h2>
             <p className="muted">
-              Tulis kode endpoint API kamu di bawah.
+              Tulis kode endpoint API kamu di bawah ini.
             </p>
           </div>
 
@@ -278,104 +242,127 @@ export default function ApiEditor({ initialCode = "" }: Props) {
 
         <textarea
           value={code}
-          onChange={(e) => setCode(e.target.value)}
+          onChange={(event) => setCode(event.target.value)}
           spellCheck={false}
-          placeholder={`export async function GET(request) {
-  return Response.json({
-    status: true,
-    message: "Chalxz API"
-  });
-}`}
+          autoCapitalize="off"
+          autoCorrect="off"
+          aria-label="JavaScript API code editor"
           style={{
             width: "100%",
-            minHeight: 380,
-            marginTop: 18,
+            minHeight: 420,
+            marginTop: 14,
             padding: 18,
             resize: "vertical",
-            borderRadius: 12,
-            border: "1px solid rgba(167,139,250,.3)",
-            background: "#100d1b",
-            color: "#d8ccff",
+            border: "1px solid rgba(167,139,250,.25)",
+            borderRadius: 14,
+            background: "#100d1c",
+            color: "#e9ddff",
             fontFamily: "monospace",
             fontSize: 13,
             lineHeight: 1.7,
-            outline: "none",
             tabSize: 2,
+            outline: "none",
           }}
         />
+        <p className="muted" style={{ fontSize: 12 }}>
+          {code.length.toLocaleString()} karakter · Maksimal 500 KB
+        </p>
       </div>
 
-      <div className="panel" style={{ padding: 22 }}>
+      <div
+        className="panel"
+        style={{ padding: 18, marginTop: 20 }}
+      >
         <div
           style={{
             display: "flex",
             justifyContent: "space-between",
+            alignItems: "center",
             gap: 10,
             flexWrap: "wrap",
           }}
         >
-          <div>
-            <h2>JSON Response Preview</h2>
-            <p className="muted">
-              Deteksi otomatis berdasarkan pola kode statis.
-            </p>
-          </div>
-
+          <h2>JSON Response Detector</h2>
           <span className="tag">
-            {detection.detected
-              ? detection.valid
-                ? "JSON TERDETEKSI"
-                : "POLA TERDETEKSI"
-              : "BELUM TERDETEKSI"}
+            {detection.detected ? "Terdeteksi" : "Belum terdeteksi"}
           </span>
         </div>
 
-        {detection.valid ? (
+        <p className="muted" style={{ marginTop: 10 }}>
+          {detection.message}
+        </p>
+
+        {detection.preview && (
           <pre
             style={{
-              background: "#100d1b",
-              padding: 18,
-              borderRadius: 12,
               overflowX: "auto",
-              color: "#a7f3d0",
-              fontSize: 13,
-              marginTop: 16,
-            }}
-          >
-            {JSON.stringify(detection.data, null, 2)}
-          </pre>
-        ) : (
-          <div
-            style={{
-              padding: 18,
+              whiteSpace: "pre-wrap",
+              overflowWrap: "anywhere",
+              padding: 16,
               borderRadius: 12,
-              background: "#100d1b",
-              marginTop: 16,
+              background: "#100d1c",
+              color: "#c4b5fd",
+              fontSize: 13,
+              marginTop: 14,
             }}
           >
-            <p className="muted">
-              {detection.detected
-                ? "Pola response ditemukan, tetapi objeknya bukan JSON literal valid. Gunakan format JSON dengan tanda kutip ganda untuk preview."
-                : "Belum menemukan pola response JSON yang dapat dideteksi."}
-            </p>
-          </div>
+            {detection.preview}
+          </pre>
+        )}
+
+        {!detection.preview && detection.detected && (
+          <p className="muted" style={{ fontSize: 13 }}>
+            Contoh: gunakan object JSON statis dengan key dan string
+            yang ditulis menggunakan tanda kutip ganda agar dapat
+            dipreview otomatis.
+          </p>
         )}
       </div>
 
       {message && (
-        <div className="panel" style={{ padding: 16 }}>
+        <div
+          className="panel"
+          role="status"
+          style={{
+            padding: 15,
+            marginTop: 18,
+            borderColor: isError
+              ? "rgba(239,68,68,.4)"
+              : "rgba(34,197,94,.35)",
+          }}
+        >
           <p>{message}</p>
         </div>
       )}
 
-      <button
-        className="button"
-        type="button"
-        disabled={loading}
-        onClick={saveApi}
+      <div
+        style={{
+          display: "flex",
+          gap: 12,
+          flexWrap: "wrap",
+          marginTop: 22,
+        }}
       >
-        {loading ? "Menyimpan API..." : "Simpan API ke GitHub"}
-      </button>
-    </div>
+        <button
+          type="submit"
+          className="button"
+          disabled={saving}
+        >
+          {saving ? "Menyimpan..." : "Simpan API ke GitHub"}
+        </button>
+
+        <Link className="button secondary" href="/admin/apis">
+          Kembali
+        </Link>
+      </div>
+    </form>
   );
+}
+
+function slugify(value: string) {
+  return value
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
 }
