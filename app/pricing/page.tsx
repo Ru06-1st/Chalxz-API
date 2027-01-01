@@ -2,17 +2,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { useState } from "react";
 
-type Plan = {
-  id: string;
-  name: string;
-  tier: "premium" | "pro";
-  duration_days: number;
-  price: number;
-  daily_limit: number;
-};
+type Tier = "premium" | "pro";
 
 type Invoice = {
   reference_id: string;
@@ -26,37 +18,39 @@ type Invoice = {
   expired_at: string;
 };
 
+const PLANS = [
+  {
+    tier: "premium" as Tier,
+    name: "Premium",
+    limit: 1000,
+    price: 15000, // Ganti dengan harga Premium sebenarnya
+    description: "Akses API Premium dan custom API key.",
+  },
+  {
+    tier: "pro" as Tier,
+    name: "Pro",
+    limit: 3000,
+    price: 30000, // Ganti dengan harga Pro sebenarnya
+    description: "Akses seluruh API dan semua fitur Pro.",
+  },
+];
+
+const formatRupiah = (value: number) =>
+  new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0,
+  }).format(value);
+
 export default function Pricing() {
-  const [plans, setPlans] = useState<Plan[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [creating, setCreating] = useState(false);
-  const [error, setError] = useState("");
+  const [loadingTier, setLoadingTier] = useState<Tier | null>(null);
   const [invoice, setInvoice] = useState<Invoice | null>(null);
+  const [error, setError] = useState("");
 
-  useEffect(() => {
-    async function loadPlans() {
-      const supabase = createClient();
+  async function checkout(tier: Tier, amount: number) {
+    if (loadingTier) return;
 
-      const { data, error } = await supabase
-        .from("pricing_plans")
-        .select("id,name,tier,duration_days,price,daily_limit")
-        .eq("is_active", true)
-        .order("sort_order");
-
-      if (error) {
-        setError("Gagal mengambil daftar paket.");
-      } else {
-        setPlans((data || []) as Plan[]);
-      }
-
-      setLoading(false);
-    }
-
-    loadPlans();
-  }, []);
-
-  async function checkout(plan: Plan) {
-    setCreating(true);
+    setLoadingTier(tier);
     setError("");
     setInvoice(null);
 
@@ -68,8 +62,8 @@ export default function Pricing() {
         },
         body: JSON.stringify({
           type: "upgrade",
-          tier: plan.tier,
-          amount: plan.price,
+          tier,
+          amount,
           platform: "gopay",
         }),
       });
@@ -78,8 +72,12 @@ export default function Pricing() {
 
       if (!response.ok || !result.success) {
         throw new Error(
-          result.error || "Gagal membuat pembayaran."
+          result.error || "Gagal membuat pembayaran QRIS."
         );
+      }
+
+      if (!result.invoice) {
+        throw new Error("Respons invoice tidak ditemukan.");
       }
 
       setInvoice(result.invoice);
@@ -90,7 +88,7 @@ export default function Pricing() {
           : "Terjadi kesalahan saat membuat pembayaran."
       );
     } finally {
-      setCreating(false);
+      setLoadingTier(null);
     }
   }
 
@@ -101,67 +99,69 @@ export default function Pricing() {
       </Link>
 
       <h1>Paket & Limit</h1>
+
       <p className="muted">
-        Pilih paket untuk meningkatkan akses API kamu.
+        Upgrade tier untuk mendapatkan akses API lebih banyak.
+        Pembayaran menggunakan QRIS ChalxzPay.
       </p>
-
-      {loading && <p>Memuat paket...</p>}
-
-      {error && (
-        <p style={{ color: "#ef4444", marginTop: 16 }}>
-          {error}
-        </p>
-      )}
-
-      {!loading && plans.length === 0 && (
-        <p className="muted">
-          Belum ada paket aktif. Silakan hubungi admin.
-        </p>
-      )}
 
       <div
         style={{
           display: "grid",
-          gridTemplateColumns:
-            "repeat(auto-fit,minmax(220px,1fr))",
+          gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))",
           gap: 16,
           marginTop: 25,
         }}
       >
-        {plans.map((plan) => (
-          <div className="card" key={plan.id}>
-            <span className="tag">{plan.tier.toUpperCase()}</span>
-
-            <h2>{plan.name}</h2>
+        {PLANS.map((plan) => (
+          <div className="card" key={plan.tier}>
+            <span className="tag">{plan.name}</span>
 
             <h2>
-              {plan.daily_limit.toLocaleString("id-ID")} request/hari
+              {plan.limit.toLocaleString("id-ID")} request/hari
             </h2>
 
-            <p className="muted">
-              Durasi: {plan.duration_days} hari
-            </p>
+            <p className="muted">{plan.description}</p>
 
-            <h2>
-              Rp{plan.price.toLocaleString("id-ID")}
-            </h2>
+            <h2>{formatRupiah(plan.price)}</h2>
 
             <button
-              className="button"
-              disabled={creating}
-              onClick={() => checkout(plan)}
+              className="button secondary"
               style={{ width: "100%" }}
+              disabled={loadingTier !== null}
+              onClick={() => checkout(plan.tier, plan.price)}
             >
-              {creating ? "Memproses..." : "Upgrade Sekarang"}
+              {loadingTier === plan.tier
+                ? "Membuat QRIS..."
+                : loadingTier
+                  ? "Tunggu..."
+                  : `Upgrade ${plan.name}`}
             </button>
           </div>
         ))}
       </div>
 
+      {error && (
+        <div
+          className="card"
+          style={{
+            marginTop: 20,
+            border: "1px solid #ef4444",
+            color: "#ef4444",
+          }}
+        >
+          <strong>Pembayaran gagal</strong>
+          <p>{error}</p>
+        </div>
+      )}
+
       {invoice && (
         <div
           className="card"
-          style={{ marginTop: 25, textAlign: "center" }}
+          style={{
+            marginTop: 25,
+            textAlign: "center",
+          }}
         >
           <span className="tag">MENUNGGU PEMBAYARAN</span>
 
@@ -171,24 +171,26 @@ export default function Pricing() {
             Referensi: {invoice.reference_id}
           </p>
 
-          <h2>
-            Rp{Number(invoice.total).toLocaleString("id-ID")}
-          </h2>
+          <h2>{formatRupiah(Number(invoice.total))}</h2>
 
-          {invoice.qr_image && (
+          {invoice.qr_image ? (
             <img
               src={invoice.qr_image}
               alt="QRIS ChalxzPay"
               style={{
+                display: "block",
                 width: "100%",
                 maxWidth: 280,
                 margin: "20px auto",
-                display: "block",
-                borderRadius: 12,
-                background: "white",
                 padding: 10,
+                background: "#fff",
+                borderRadius: 12,
               }}
             />
+          ) : (
+            <p className="muted">
+              Gambar QRIS tidak tersedia.
+            </p>
           )}
 
           {invoice.qr_url && (
@@ -204,14 +206,18 @@ export default function Pricing() {
           )}
 
           <p className="muted">
-            Selesaikan pembayaran sebelum QRIS kedaluwarsa.
+            Platform: {invoice.platform}
+          </p>
+
+          <p className="muted">
+            ID transaksi: {invoice.transaction_id}
           </p>
 
           <button
             className="button secondary"
             onClick={() => setInvoice(null)}
           >
-            Tutup
+            Tutup QRIS
           </button>
         </div>
       )}
